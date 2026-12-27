@@ -115,6 +115,7 @@ function renderExerciseProgressTab(container, ctx) {
               ${item.isBaseline ? `<span class="pill" style="margin-left:5px;">Baseline</span>` : ''}
             </div>
             <div class="muted" style="font-size:12px;">${esc(item.splitDayName)}</div>
+            ${item.note ? `<div class="muted" style="font-size:12px; margin-top:3px; font-style:italic;">“${esc(item.note)}”</div>` : ''}
           </div>
           <div class="mono" style="text-align:right; font-size:13px;">
             ${groupSetsForDisplay(item.sets, selectedEx.weightMode).map((g) => `
@@ -307,6 +308,7 @@ function openSessionEditorModal(ctx, session) {
               <button type="button" class="btn btn-xs btn-danger" data-sdel="${eIdx}:${sIdx}" aria-label="Delete set">×</button>
             </div>
           `).join('')}
+          <input class="input" style="min-height:36px; padding:6px 10px; font-size:12px; margin-top:4px;" type="text" data-snote="${eIdx}" value="${esc(ent.sessionNote || '')}" placeholder="Session note (optional)" aria-label="Session note" />
         </div>
       `).join('');
 
@@ -330,6 +332,12 @@ function openSessionEditorModal(ctx, session) {
           draft.entries[eIdx].sets.splice(sIdx, 1);
           if (draft.entries[eIdx].sets.length === 0) draft.entries.splice(eIdx, 1);
           draw();
+        });
+      });
+      body.querySelectorAll('[data-snote]').forEach((inp) => {
+        inp.addEventListener('input', () => {
+          const eIdx = Number(inp.dataset.snote);
+          if (draft.entries[eIdx]) draft.entries[eIdx].sessionNote = inp.value;
         });
       });
     }

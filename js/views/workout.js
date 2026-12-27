@@ -1,11 +1,14 @@
 import { putOne, deleteOne } from '../db.js';
 import {
   didBeatLast,
+  getExerciseHistory,
+  getExercisePRs,
   getLastPerformance,
   getNextSuggestedDayIndex,
   isSetPR,
   pickMostRecentOption
 } from '../analytics.js';
+import { renderLineChart } from '../components/charts.js';
 import { compressMachinePhoto } from '../image.js';
 import {
   esc,
@@ -13,6 +16,7 @@ import {
   fmtRest,
   fmtRestLabel,
   fmtSetShort,
+  fmtWeight,
   groupSetsForDisplay,
   formatDateShort,
   parseDecimal,
@@ -46,6 +50,10 @@ function buildEntryFromExercise(exercise, targetSets, sessions) {
     exerciseId: exercise.id,
     exerciseName: exercise.name,
     weightMode: exercise.weightMode,
+    sessionNote: '',
+    collapsed: false,
+    prevNote: last?.note || '',
+    prevNoteDate: last?.note ? last.dateISO : null,
     sets
   };
 }
@@ -365,12 +373,50 @@ function renderActiveWorkout(root, ctx) {
       </div>
     ` : '';
 
+    const allDone = entry.sets.length > 0 && entry.sets.every((s) => s.completed);
+    if (entry.collapsed && allDone) {
+      const doneSetsOnly = entry.sets.filter((s) => s.completed);
+      const anyPR = doneSetsOnly.some((s) => s.isPR);
+      const groups = groupSetsForDisplay(doneSetsOnly, entry.weightMode);
+      const hasTodayNote = Boolean((entry.sessionNote || '').trim());
+      return `
+        <button type="button" class="exercise-card collapsed" data-action="expand-ex" data-eidx="${eIdx}">
+          <div class="collapsed-left">
+            <span class="collapsed-check" aria-hidden="true">✓</span>
+            <span class="collapsed-name">${esc(entry.exerciseName)}</span>
+            ${anyPR ? '<span class="pr-badge">PR</span>' : ''}
+            ${hasTodayNote ? '<span class="dim" style="font-size:11px;" title="Has session note">✎</span>' : ''}
+          </div>
+          <div class="collapsed-right mono">
+            <div class="collapsed-summary">
+              ${groups.map((g) => `
+                <div>
+                  <span style="font-weight:700; color:var(--text);">${esc(g.weightLabel)}</span>
+                  <span class="muted" style="margin-left:5px;">${esc(g.setsRepsLabel)}</span>
+                </div>
+              `).join('')}
+            </div>
+            <span class="dim" aria-hidden="true" style="font-size:12px;">▾</span>
+          </div>
+        </button>
+      `;
+    }
+
+    const prevNote = (entry.prevNote || '').trim();
+    const todayNote = (entry.sessionNote || '').trim();
+
     return `
       <article class="exercise-card" data-entry-card="${eIdx}">
         ${slotToggleHtml}
         <div class="exercise-head">
           <div class="exercise-title-wrap">
-            <h2 class="exercise-name">${esc(entry.exerciseName)}</h2>
+            <button type="button" class="exercise-name-btn" data-action="peek-history" data-eidx="${eIdx}" title="View history & PRs">
+              <span class="exercise-name">${esc(entry.exerciseName)}</span>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 17l6-6 4 4 8-8"/>
+                <path d="M17 7h4v4"/>
+              </svg>
+            </button>
             <div class="exercise-tags">
               <span class="pill">${esc(muscle)}</span>
               <button type="button" class="rest-chip" data-action="start-rest" data-eidx="${eIdx}" title="Tap to start rest timer">
@@ -379,6 +425,7 @@ function renderActiveWorkout(root, ctx) {
             </div>
           </div>
           <div class="exercise-menu-btns">
+            ${allDone ? `<button type="button" class="btn btn-xs btn-ghost" data-action="fold-ex" data-eidx="${eIdx}">Fold ▴</button>` : ''}
             <button type="button" class="btn btn-xs" data-action="swap-ex" data-eidx="${eIdx}">Swap</button>
             <button type="button" class="btn btn-xs btn-ghost" data-action="remove-ex" data-eidx="${eIdx}" aria-label="Remove exercise">×</button>
           </div>
@@ -399,12 +446,28 @@ function renderActiveWorkout(root, ctx) {
           </button>
         </div>
 
+        ${prevNote ? `
+          <div class="last-note-banner">
+            <span class="muted">Last note${entry.prevNoteDate ? ` (${esc(formatDateShort(entry.prevNoteDate))})` : ''}:</span> ${esc(prevNote)}
+          </div>
+        ` : ''}
+
         <div class="set-list">
           ${setRowsHtml}
         </div>
 
+        ${todayNote ? `
+          <button type="button" class="today-note-strip" data-action="edit-session-note" data-eidx="${eIdx}">
+            <span><strong>Today:</strong> ${esc(todayNote)}</span>
+            <span class="dim" style="font-size:11px; flex-shrink:0;">Edit</span>
+          </button>
+        ` : ''}
+
         <div class="exercise-footer">
-          <button type="button" class="btn btn-xs" data-action="add-set" data-eidx="${eIdx}">+ Add Set</button>
+          <div class="row-actions">
+            <button type="button" class="btn btn-xs" data-action="add-set" data-eidx="${eIdx}">+ Add Set</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-action="edit-session-note" data-eidx="${eIdx}">${todayNote ? 'Note ✎' : '+ Note'}</button>
+          </div>
           <span class="dim mono" style="font-size:11px;">Step ${fmtNum(step)} kg</span>
         </div>
       </article>
@@ -496,6 +559,7 @@ function renderActiveWorkout(root, ctx) {
         exerciseId: ent.exerciseId,
         exerciseName: ent.exerciseName,
         weightMode: ent.weightMode,
+        sessionNote: (ent.sessionNote || '').trim(),
         sets: ent.sets
           .filter((s) => s.completed && Number(s.reps) > 0)
           .map((s) => ({
@@ -637,6 +701,40 @@ function renderActiveWorkout(root, ctx) {
     });
   });
 
+  root.querySelectorAll('[data-action="expand-ex"]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const entry = session.entries[Number(btn.dataset.eidx)];
+      if (!entry) return;
+      entry.collapsed = false;
+      await persistActiveSession();
+      render();
+    });
+  });
+
+  root.querySelectorAll('[data-action="fold-ex"]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const entry = session.entries[Number(btn.dataset.eidx)];
+      if (!entry) return;
+      entry.collapsed = true;
+      await persistActiveSession();
+      render();
+    });
+  });
+
+  root.querySelectorAll('[data-action="peek-history"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const entry = session.entries[Number(btn.dataset.eidx)];
+      if (!entry) return;
+      openExerciseHistoryPeekModal(ctx, entry.exerciseId);
+    });
+  });
+
+  root.querySelectorAll('[data-action="edit-session-note"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openSessionNoteModal(ctx, Number(btn.dataset.eidx));
+    });
+  });
+
   root.querySelectorAll('[data-action="swap-ex"]').forEach((btn) => {
     btn.addEventListener('click', () => {
       openExercisePickerModal(ctx, { mode: 'swap', entryIndex: Number(btn.dataset.eidx) });
@@ -663,6 +761,7 @@ function renderActiveWorkout(root, ctx) {
       const lastInEntry = entry.sets[entry.sets.length - 1];
       const prevHist = getLastPerformance(entry.exerciseId, state.sessions);
       const prevSet = prevHist?.sets?.[entry.sets.length] || prevHist?.sets?.[prevHist.sets.length - 1] || null;
+      entry.collapsed = false;
       entry.sets.push({
         weight: entry.weightMode === 'bw' ? 0 : (lastInEntry ? Number(lastInEntry.weight ?? 0) : (prevSet ? Number(prevSet.weight ?? 0) : 0)),
         reps: lastInEntry ? Number(lastInEntry.reps ?? 0) : (prevSet ? Number(prevSet.reps ?? 0) : 0),
@@ -810,6 +909,16 @@ function renderActiveWorkout(root, ctx) {
       if (nextDone && state.meta?.autoStartTimer) {
         const ex = exercisesById.get(entry.exerciseId);
         timer?.start(ex?.restSeconds ?? 180, entry.exerciseName);
+      }
+      const allNowDone = entry.sets.length > 0 && entry.sets.every((s) => s.completed);
+      if (nextDone && allNowDone) {
+        entry.collapsed = true;
+        persistActiveSession();
+        render();
+        return;
+      }
+      if (!nextDone) {
+        entry.collapsed = false;
       }
       persistActiveSession();
     });
@@ -1082,7 +1191,150 @@ function openExercisePickerModal(ctx, { mode, entryIndex = -1 }) {
       });
     }
 
-    searchEl?.addEventListener('input', () => drawList(searchEl.value));
+        searchEl?.addEventListener('input', () => drawList(searchEl.value));
     drawList();
+  });
+}
+
+function openSessionNoteModal(ctx, eIdx) {
+  const { state, persistActiveSession, openModal, render, toast } = ctx;
+  const entry = state.activeSession?.entries?.[eIdx];
+  if (!entry) return;
+
+  openModal(`
+    <div class="modal-header">
+      <h2>Note · ${esc(entry.exerciseName)}</h2>
+      <button type="button" class="btn btn-xs btn-ghost" data-close>Close</button>
+    </div>
+    <p class="muted" style="margin:0 0 10px; font-size:13px;">Saved with today's session and shown next time you do this exercise.</p>
+    <div class="field">
+      <textarea id="session-note-textarea" class="textarea" placeholder="e.g. felt easy, jump +5 kg next time / shoulder tight">${esc(entry.sessionNote || '')}</textarea>
+    </div>
+    <div class="modal-actions">
+      ${entry.sessionNote ? `<button type="button" class="btn btn-danger" id="btn-clear-session-note" style="flex:0 0 auto;">Clear</button>` : ''}
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="button" class="btn btn-primary" id="btn-save-session-note">Save Note</button>
+    </div>
+  `, (el, close) => {
+    const textarea = el.querySelector('#session-note-textarea');
+    el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+    el.querySelector('#btn-clear-session-note')?.addEventListener('click', async () => {
+      entry.sessionNote = '';
+      await persistActiveSession();
+      close();
+      render();
+      toast('Note cleared');
+    });
+    el.querySelector('#btn-save-session-note')?.addEventListener('click', async () => {
+      entry.sessionNote = textarea?.value.trim() || '';
+      await persistActiveSession();
+      close();
+      render();
+      toast(entry.sessionNote ? 'Session note saved' : 'Note cleared', 'success');
+    });
+  });
+}
+
+function openExerciseHistoryPeekModal(ctx, exerciseId) {
+  const { state, exercisesById, openModal } = ctx;
+  const ex = exercisesById.get(exerciseId);
+  if (!ex) return;
+
+  const history = getExerciseHistory(ex.id, state.sessions, ex.weightMode);
+  const prs = getExercisePRs(ex.id, state.sessions, ex.weightMode);
+  const isBW = ex.weightMode === 'bw';
+  let metric = 'topWeight';
+
+  openModal(`
+    <div class="modal-header">
+      <h2>${esc(ex.name)}</h2>
+      <button type="button" class="btn btn-xs btn-ghost" data-close>Close</button>
+    </div>
+    <div class="stats-grid">
+      <div class="stat-box">
+        <div class="stat-label">${isBW ? 'Mode' : (ex.weightMode === 'bw_minus' ? 'Least Assist' : 'Best Weight')}</div>
+        <div class="stat-value">${prs.bestWeight !== null ? esc(isBW ? 'BW' : fmtWeight(prs.bestWeight, ex.weightMode)) : '—'}</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">Best Reps</div>
+        <div class="stat-value">${prs.bestReps !== null ? prs.bestReps : '—'}</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">Est. 1RM</div>
+        <div class="stat-value">${prs.bestE1RM !== null ? `${esc(fmtNum(prs.bestE1RM))} kg` : '—'}</div>
+      </div>
+    </div>
+    <div class="card" style="background:var(--bg); margin-bottom:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <span class="section-label" style="margin:0;" id="peek-chart-title">${isBW ? 'Top Reps Trend' : 'Top Weight Trend'}</span>
+        ${!isBW && ex.weightMode !== 'bw_minus' ? `
+          <div class="row-actions">
+            <button type="button" class="btn btn-xs btn-primary" data-peek-metric="topWeight">Weight</button>
+            <button type="button" class="btn btn-xs" data-peek-metric="topE1RM">e1RM</button>
+          </div>
+        ` : ''}
+      </div>
+      <div id="peek-chart-container"></div>
+    </div>
+    <div class="section-label">Recent Sessions (${Math.min(history.length, 10)})</div>
+    <div>
+      ${history.length === 0 ? `<div class="dim" style="font-size:13px;">No past sessions yet.</div>` : [...history].reverse().slice(0, 10).map((item) => `
+        <div class="list-row">
+          <div style="min-width:0;">
+            <div style="font-weight:600; font-size:13px;">
+              ${esc(formatDateShort(item.dateISO))}
+              ${item.isBaseline ? `<span class="pill" style="margin-left:5px;">Baseline</span>` : ''}
+            </div>
+            <div class="muted" style="font-size:12px;">${esc(item.splitDayName)}</div>
+            ${item.note ? `<div class="muted" style="font-size:12px; margin-top:3px; font-style:italic;">“${esc(item.note)}”</div>` : ''}
+          </div>
+          <div class="mono" style="text-align:right; font-size:12px; flex-shrink:0;">
+            ${groupSetsForDisplay(item.sets, ex.weightMode).map((g) => `
+              <div>
+                <span style="font-weight:700; color:var(--text);">${esc(g.setsRepsLabel)}</span>
+                <span class="muted" style="margin-left:5px;">${esc(g.weightLabel)}</span>
+                ${g.hasPR ? ' <span class="pr-badge">PR</span>' : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `, (el, close) => {
+    const chartBox = el.querySelector('#peek-chart-container');
+    const titleEl = el.querySelector('#peek-chart-title');
+    el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+
+    function drawChart() {
+      if (titleEl) {
+        titleEl.textContent = isBW ? 'Top Reps Trend' : (metric === 'topE1RM' ? 'Est. 1RM Trend' : 'Top Weight Trend');
+      }
+      chartBox.innerHTML = renderLineChart(history, {
+        valueKey: metric,
+        unit: isBW ? 'reps' : 'kg',
+        emptyText: `No logs for ${ex.name}`
+      });
+      chartBox.querySelectorAll('.chart-dot').forEach((dot) => {
+        dot.addEventListener('click', () => {
+          const idx = Number(dot.dataset.chartIdx);
+          const pt = history[idx];
+          const readout = chartBox.querySelector('#chart-readout');
+          if (!pt || !readout) return;
+          readout.textContent = `${formatDateShort(pt.dateISO)}${pt.isBaseline ? ' (Baseline)' : ''}: ${fmtNum(pt[metric])} ${isBW ? 'reps' : 'kg'}`;
+        });
+      });
+    }
+
+    el.querySelectorAll('[data-peek-metric]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        metric = btn.dataset.peekMetric;
+        el.querySelectorAll('[data-peek-metric]').forEach((b) => {
+          b.classList.toggle('btn-primary', b === btn);
+        });
+        drawChart();
+      });
+    });
+
+    drawChart();
   });
 }

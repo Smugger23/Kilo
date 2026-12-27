@@ -28,6 +28,7 @@ export function getLastPerformance(exerciseId, sessions) {
       return {
         dateISO: sess.dateISO,
         isBaseline: Boolean(sess.isBaseline),
+        note: (found.sessionNote || '').trim(),
         sets: completedSets
       };
     }
@@ -188,6 +189,7 @@ export function getExerciseHistory(exerciseId, sessions, weightMode = 'weighted'
       completedAt: sess.completedAt || sess.dateISO,
       splitDayName: sess.splitDayName || 'Workout',
       isBaseline: Boolean(sess.isBaseline),
+      note: (entry.sessionNote || '').trim(),
       sets,
       topWeight: weightMode === 'bw' ? Number(topSet.reps) : Number(topSet.weight),
       topReps: Number(topSet.reps),
