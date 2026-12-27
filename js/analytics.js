@@ -226,3 +226,16 @@ export function getNextSuggestedDayIndex(split, sessions) {
   if (idx === -1) return 0;
   return (idx + 1) % split.days.length;
 }
+
+export function pickMostRecentOption(primaryId, altId, sessions) {
+  if (!altId) return primaryId;
+  const ordered = sortSessionsDesc(sessions).filter((s) => !s.isBaseline);
+  for (const sess of ordered) {
+    for (const entry of sess.entries || []) {
+      if (entry.exerciseId !== primaryId && entry.exerciseId !== altId) continue;
+      const hasDone = (entry.sets || []).some((s) => s.completed && Number(s.reps) > 0);
+      if (hasDone) return entry.exerciseId;
+    }
+  }
+  return primaryId;
+}

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kilo-v4';
+const CACHE_NAME = 'kilo-v5';
 
 const APP_ASSETS = [
   './',

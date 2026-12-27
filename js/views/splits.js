@@ -105,19 +105,33 @@ function renderMySplitsTab(container, ctx) {
             ${day.exercises.map((item, exIdx) => {
               const ex = exercisesById.get(item.exerciseId);
               if (!ex) return '';
+              const altEx = item.altExerciseId ? exercisesById.get(item.altExerciseId) : null;
               return `
-                <div class="list-row">
-                  <div style="min-width:0; flex:1;">
-                    <div style="font-weight:600; font-size:14px;">${esc(ex.name)}</div>
-                    <div class="muted" style="font-size:12px;">${esc(ex.muscleGroup)} · ${fmtRest(ex.restSeconds)} rest</div>
+                <div class="list-row" style="flex-direction:column; align-items:stretch; gap:6px;">
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+                    <div style="min-width:0; flex:1;">
+                      <div style="font-weight:600; font-size:14px;">${esc(ex.name)}</div>
+                      <div class="muted" style="font-size:12px;">${esc(ex.muscleGroup)} · ${fmtRest(ex.restSeconds)} rest</div>
+                    </div>
+                    <div class="row-actions">
+                      <button type="button" class="btn btn-xs" data-sets-minus="${dIdx}:${exIdx}" aria-label="Decrease sets">−</button>
+                      <span class="mono" style="font-size:13px; min-width:22px; text-align:center;">${Number(item.targetSets) || 1}s</span>
+                      <button type="button" class="btn btn-xs" data-sets-plus="${dIdx}:${exIdx}" aria-label="Increase sets">+</button>
+                      ${exIdx > 0 ? `<button type="button" class="btn btn-xs btn-ghost" data-ex-up="${dIdx}:${exIdx}" aria-label="Move up">↑</button>` : ''}
+                      ${exIdx < day.exercises.length - 1 ? `<button type="button" class="btn btn-xs btn-ghost" data-ex-down="${dIdx}:${exIdx}" aria-label="Move down">↓</button>` : ''}
+                      <button type="button" class="btn btn-xs btn-danger" data-ex-del="${dIdx}:${exIdx}" aria-label="Remove">×</button>
+                    </div>
                   </div>
-                  <div class="row-actions">
-                    <button type="button" class="btn btn-xs" data-sets-minus="${dIdx}:${exIdx}" aria-label="Decrease sets">−</button>
-                    <span class="mono" style="font-size:13px; min-width:22px; text-align:center;">${Number(item.targetSets) || 1}s</span>
-                    <button type="button" class="btn btn-xs" data-sets-plus="${dIdx}:${exIdx}" aria-label="Increase sets">+</button>
-                    ${exIdx > 0 ? `<button type="button" class="btn btn-xs btn-ghost" data-ex-up="${dIdx}:${exIdx}" aria-label="Move up">↑</button>` : ''}
-                    ${exIdx < day.exercises.length - 1 ? `<button type="button" class="btn btn-xs btn-ghost" data-ex-down="${dIdx}:${exIdx}" aria-label="Move down">↓</button>` : ''}
-                    <button type="button" class="btn btn-xs btn-danger" data-ex-del="${dIdx}:${exIdx}" aria-label="Remove">×</button>
+                  <div class="split-alt-row">
+                    ${altEx && !altEx.isArchived ? `
+                      <span class="pill pill-indigo" style="max-width:100%; overflow:hidden; text-overflow:ellipsis;">2-in-1: / ${esc(altEx.name)}</span>
+                      <div class="row-actions">
+                        <button type="button" class="btn btn-xs btn-ghost" data-set-alt="${dIdx}:${exIdx}">Change</button>
+                        <button type="button" class="btn btn-xs btn-ghost" data-clear-alt="${dIdx}:${exIdx}" aria-label="Remove alternate">×</button>
+                      </div>
+                    ` : `
+                      <button type="button" class="btn btn-xs btn-ghost" style="padding-left:0;" data-set-alt="${dIdx}:${exIdx}">+ Add 2-in-1 alt</button>
+                    `}
                   </div>
                 </div>
               `;
@@ -376,6 +390,77 @@ function renderMySplitsTab(container, ctx) {
       selectedSplit.days[dIdx].exercises.splice(exIdx, 1);
       await putOne('splits', selectedSplit);
       render();
+    });
+  });
+
+  container.querySelectorAll('[data-clear-alt]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const [dIdx, exIdx] = parsePair(btn.dataset.clearAlt);
+      const item = selectedSplit.days[dIdx]?.exercises?.[exIdx];
+      if (!item) return;
+      delete item.altExerciseId;
+      await putOne('splits', selectedSplit);
+      render();
+      toast('Removed 2-in-1 alternate');
+    });
+  });
+
+  container.querySelectorAll('[data-set-alt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const [dIdx, exIdx] = parsePair(btn.dataset.setAlt);
+      const item = selectedSplit.days[dIdx]?.exercises?.[exIdx];
+      const primaryEx = item ? exercisesById.get(item.exerciseId) : null;
+      if (!item || !primaryEx) return;
+      openModal(`
+        <div class="modal-header">
+          <h2>2-in-1 Alt for ${esc(primaryEx.name)}</h2>
+          <button type="button" class="btn btn-xs btn-ghost" data-close>Close</button>
+        </div>
+        <p class="muted" style="margin:0 0 10px; font-size:13px;">Pick 1 alternate exercise. When starting this day, Kilo picks whichever of the two you did most recently.</p>
+        <div class="field">
+          <input type="search" id="alt-ex-search" class="input" placeholder="Search exercises..." />
+        </div>
+        <div id="alt-ex-list"></div>
+      `, (el, close) => {
+        const listEl = el.querySelector('#alt-ex-list');
+        const searchEl = el.querySelector('#alt-ex-search');
+        el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+
+        function draw(q = '') {
+          const term = q.trim().toLowerCase();
+          const items = state.exercises.filter((ex) => {
+            if (ex.isArchived || ex.id === item.exerciseId) return false;
+            if (!term) return true;
+            return ex.name.toLowerCase().includes(term) || ex.muscleGroup.toLowerCase().includes(term);
+          });
+          if (items.length === 0) {
+            listEl.innerHTML = `<div class="empty-state" style="padding:14px;">No matching exercises.</div>`;
+            return;
+          }
+          listEl.innerHTML = items.map((ex) => `
+            <button type="button" class="list-row-btn" data-pick-alt="${esc(ex.id)}">
+              <div>
+                <div style="font-weight:600; font-size:14px;">${esc(ex.name)}</div>
+                <div class="muted" style="font-size:12px;">${esc(ex.muscleGroup)} · ${fmtRest(ex.restSeconds)} rest</div>
+              </div>
+              <span class="pill${item.altExerciseId === ex.id ? ' pill-indigo' : ''}">${item.altExerciseId === ex.id ? 'Current' : 'Pick'}</span>
+            </button>
+          `).join('');
+          listEl.querySelectorAll('[data-pick-alt]').forEach((b) => {
+            b.addEventListener('click', async () => {
+              item.altExerciseId = b.dataset.pickAlt;
+              await putOne('splits', selectedSplit);
+              const altName = exercisesById.get(item.altExerciseId)?.name || 'exercise';
+              close();
+              render();
+              toast(`2-in-1 set: ${primaryEx.name} / ${altName}`, 'success');
+            });
+          });
+        }
+
+        searchEl?.addEventListener('input', () => draw(searchEl.value));
+        draw();
+      });
     });
   });
 
@@ -677,6 +762,12 @@ function openExerciseEditorModal(ctx, existingEx) {
           const before = day.exercises.length;
           day.exercises = day.exercises.filter((item) => item.exerciseId !== ex.id);
           if (day.exercises.length !== before) changed = true;
+          for (const item of day.exercises) {
+            if (item.altExerciseId === ex.id) {
+              delete item.altExerciseId;
+              changed = true;
+            }
+          }
         }
         if (changed) await putOne('splits', sp);
       }

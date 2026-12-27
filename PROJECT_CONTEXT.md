@@ -3,7 +3,7 @@
 ## Tech Stack
 - Zero-build static PWA: Vanilla HTML5, CSS3, ES Modules (no Node/npm/bundler)
 - Storage: IndexedDB (`kilo-db`, v1) — 100% local, offline-first
-- Offline: Service Worker (`sw.js`, cache-first `kilo-v4`) + `manifest.webmanifest`
+- Offline: Service Worker (`sw.js`, cache-first `kilo-v5`) + `manifest.webmanifest`
 - Hosting: GitHub Pages (`https://smugger23.github.io/Kilo/`) — all paths must be relative (`./`)
 
 ## Folder Structure
@@ -30,4 +30,5 @@
 - Persist `activeSession` (including `timer`) on every tap/edit in `workout.js`.
 - Units are `kg` only; preserve decimals (`8.75`, `77.5`). No rep ranges; working sets only.
 - Exclude `isBaseline: true` sessions from weekly volume and split rotation.
+- Optional 2-in-1 split slots use `altExerciseId` (at most 1 alt; auto-picks most recently logged).
 - Bump `CACHE_NAME` in `sw.js` whenever cached assets change.

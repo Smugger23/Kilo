@@ -3,7 +3,8 @@ import {
   didBeatLast,
   getLastPerformance,
   getNextSuggestedDayIndex,
-  isSetPR
+  isSetPR,
+  pickMostRecentOption
 } from '../analytics.js';
 import { compressMachinePhoto } from '../image.js';
 import {
@@ -165,8 +166,12 @@ function renderIdleWorkout(root, ctx) {
       <section class="card">
         <div class="section-label">${esc(nextDay.name)} Preview</div>
         ${nextDay.exercises.slice(0, 6).map((item) => {
-          const ex = exercisesById.get(item.exerciseId);
-          if (!ex) return '';
+          const primaryEx = exercisesById.get(item.exerciseId);
+          if (!primaryEx) return '';
+          const altEx = item.altExerciseId ? exercisesById.get(item.altExerciseId) : null;
+          const validAlt = altEx && !altEx.isArchived ? altEx : null;
+          const chosenId = validAlt ? pickMostRecentOption(primaryEx.id, validAlt.id, state.sessions) : primaryEx.id;
+          const ex = (chosenId === validAlt?.id ? validAlt : primaryEx) || primaryEx;
           const last = getLastPerformance(ex.id, state.sessions);
           const groups = last?.sets?.length ? groupSetsForDisplay(last.sets, ex.weightMode) : [];
           const lastHtml = groups.length
@@ -177,11 +182,17 @@ function renderIdleWorkout(root, ctx) {
                 </div>
               `).join('')
             : `<span class="mono muted" style="font-size:12px;">No history</span>`;
+          const titleHtml = validAlt
+            ? `${esc(primaryEx.name)} <span class="dim">/</span> ${esc(validAlt.name)}`
+            : esc(ex.name);
+          const subHtml = validAlt
+            ? `Next: ${esc(ex.name)} · ${fmtRest(ex.restSeconds)} rest`
+            : `${esc(ex.muscleGroup)} · ${fmtRest(ex.restSeconds)} rest`;
           return `
             <div class="list-row">
               <div style="min-width:0;">
-                <div style="font-weight:600; font-size:14px;">${esc(ex.name)}</div>
-                <div class="muted" style="font-size:12px;">${esc(ex.muscleGroup)} · ${fmtRest(ex.restSeconds)} rest</div>
+                <div style="font-weight:600; font-size:14px;">${titleHtml}</div>
+                <div class="muted" style="font-size:12px;">${subHtml}</div>
               </div>
               <div style="flex-shrink:0; font-size:12px;">${lastHtml}</div>
             </div>
@@ -195,9 +206,15 @@ function renderIdleWorkout(root, ctx) {
   async function startWorkoutForDay(day) {
     const entries = [];
     for (const item of day?.exercises || []) {
-      const ex = exercisesById.get(item.exerciseId);
-      if (!ex) continue;
-      entries.push(buildEntryFromExercise(ex, item.targetSets, state.sessions));
+      const primaryEx = exercisesById.get(item.exerciseId);
+      if (!primaryEx) continue;
+      const altEx = item.altExerciseId ? exercisesById.get(item.altExerciseId) : null;
+      const validAlt = altEx && !altEx.isArchived ? altEx : null;
+      const chosenId = validAlt ? pickMostRecentOption(primaryEx.id, validAlt.id, state.sessions) : primaryEx.id;
+      const chosenEx = (chosenId === validAlt?.id ? validAlt : primaryEx) || primaryEx;
+      const ent = buildEntryFromExercise(chosenEx, item.targetSets, state.sessions);
+      ent.slotOptions = validAlt ? [primaryEx.id, validAlt.id] : null;
+      entries.push(ent);
     }
     state.activeSession = {
       id: 'current',
@@ -330,8 +347,27 @@ function renderActiveWorkout(root, ctx) {
       `;
     }).join('');
 
+    const slotPair = Array.isArray(entry.slotOptions) && entry.slotOptions.length === 2
+      ? entry.slotOptions.map((id) => exercisesById.get(id)).filter((x) => x && !x.isArchived)
+      : [];
+    const slotToggleHtml = slotPair.length === 2 ? `
+      <div class="slot-toggle" role="group" aria-label="Choose exercise">
+        ${slotPair.map((opt) => `
+          <button
+            type="button"
+            class="slot-opt${opt.id === entry.exerciseId ? ' active' : ''}"
+            data-action="switch-slot"
+            data-eidx="${eIdx}"
+            data-target-ex="${esc(opt.id)}"
+            title="${esc(opt.name)}"
+          >${esc(opt.name)}</button>
+        `).join('')}
+      </div>
+    ` : '';
+
     return `
       <article class="exercise-card" data-entry-card="${eIdx}">
+        ${slotToggleHtml}
         <div class="exercise-head">
           <div class="exercise-title-wrap">
             <h2 class="exercise-name">${esc(entry.exerciseName)}</h2>
@@ -547,6 +583,51 @@ function renderActiveWorkout(root, ctx) {
   });
 
   // Card action delegation
+  async function applySlotSwitch(eIdx, targetExId) {
+    const entry = session.entries[eIdx];
+    const targetEx = exercisesById.get(targetExId);
+    if (!entry || !targetEx || entry.exerciseId === targetExId) return;
+    const setCount = Math.max(1, entry.sets?.length || 1);
+    const nextEntry = buildEntryFromExercise(targetEx, setCount, state.sessions);
+    nextEntry.slotOptions = Array.isArray(entry.slotOptions) ? [...entry.slotOptions] : null;
+    session.entries[eIdx] = nextEntry;
+    await persistActiveSession();
+    render();
+    toast(`Switched to ${targetEx.name}`);
+  }
+
+  root.querySelectorAll('[data-action="switch-slot"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const eIdx = Number(btn.dataset.eidx);
+      const targetExId = btn.dataset.targetEx;
+      const entry = session.entries[eIdx];
+      const targetEx = exercisesById.get(targetExId);
+      if (!entry || !targetEx || entry.exerciseId === targetExId) return;
+      const hasCompleted = (entry.sets || []).some((s) => s.completed);
+      if (!hasCompleted) {
+        applySlotSwitch(eIdx, targetExId);
+        return;
+      }
+      openModal(`
+        <div class="modal-header">
+          <h2>Switch to ${esc(targetEx.name)}?</h2>
+          <button type="button" class="btn btn-xs btn-ghost" data-close>Close</button>
+        </div>
+        <p class="muted" style="margin:0;">Completed sets logged on <strong>${esc(entry.exerciseName)}</strong> in this slot will be cleared.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close>Cancel</button>
+          <button type="button" class="btn btn-primary" id="confirm-slot-switch">Switch</button>
+        </div>
+      `, (el, close) => {
+        el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+        el.querySelector('#confirm-slot-switch')?.addEventListener('click', async () => {
+          close();
+          await applySlotSwitch(eIdx, targetExId);
+        });
+      });
+    });
+  });
+
   root.querySelectorAll('[data-action="start-rest"]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const entry = session.entries[Number(btn.dataset.eidx)];
@@ -954,12 +1035,31 @@ function openExercisePickerModal(ctx, { mode, entryIndex = -1 }) {
           if (mode === 'swap' && entryIndex >= 0) {
             const old = session.entries[entryIndex];
             const setCount = old?.sets?.length || 1;
-            session.entries[entryIndex] = buildEntryFromExercise(ex, setCount, state.sessions);
+            const nextEntry = buildEntryFromExercise(ex, setCount, state.sessions);
+
+            if (Array.isArray(old?.slotOptions) && old.slotOptions.length === 2) {
+              const updatedOpts = old.slotOptions.map((id) => (id === old.exerciseId ? ex.id : id));
+              nextEntry.slotOptions = updatedOpts[0] === updatedOpts[1] ? null : updatedOpts;
+            } else {
+              nextEntry.slotOptions = null;
+            }
+
+            session.entries[entryIndex] = nextEntry;
 
             if (scope === 'split' && split && day && old) {
-              const sIdx = day.exercises.findIndex((item) => item.exerciseId === old.exerciseId);
+              const sIdx = day.exercises.findIndex(
+                (item) => item.exerciseId === old.exerciseId || item.altExerciseId === old.exerciseId
+              );
               if (sIdx >= 0) {
-                day.exercises[sIdx].exerciseId = ex.id;
+                const slot = day.exercises[sIdx];
+                if (slot.exerciseId === old.exerciseId) {
+                  slot.exerciseId = ex.id;
+                } else {
+                  slot.altExerciseId = ex.id;
+                }
+                if (slot.altExerciseId && slot.altExerciseId === slot.exerciseId) {
+                  delete slot.altExerciseId;
+                }
               } else {
                 day.exercises.push({ exerciseId: ex.id, targetSets: setCount });
               }
